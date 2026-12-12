@@ -3,7 +3,7 @@ import { getDb, schema } from "@/db";
 import { DEFAULT_SIGNUP_BONUS } from "@/game/rules";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { fail, guardRequest, handleError, json, readJson } from "@/lib/http";
-import { createSession } from "@/lib/session";
+import { assertSessionConfigured, createSession } from "@/lib/session";
 import { firstIssue, registerSchema } from "@/lib/validation";
 
 export const runtime = "nodejs";
@@ -18,6 +18,7 @@ export async function POST(request: Request) {
   const blocked = guardRequest(request);
   if (blocked) return blocked;
   try {
+    assertSessionConfigured();
     if (!rateLimit(`register:${clientIp(request.headers)}`, 10, 60 * 60 * 1000)) {
       return fail("Слишком много регистраций с вашего адреса. Попробуйте позже.", 429);
     }

@@ -13,6 +13,11 @@ function secret(): Uint8Array {
   return new TextEncoder().encode(value);
 }
 
+/** Throws early if the signing secret is missing, so nothing is written before a session can be issued. */
+export function assertSessionConfigured(): void {
+  secret();
+}
+
 export async function createSession(userId: string): Promise<void> {
   const token = await new SignJWT({})
     .setProtectedHeader({ alg: "HS256" })
