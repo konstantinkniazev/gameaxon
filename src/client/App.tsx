@@ -195,7 +195,8 @@ function Game({ onLogout }: { onLogout: () => void }) {
 
   const onReady = useCallback(
     (s: Scene) => {
-      s.focus(ROOT.gx, ROOT.gy - 1, window.innerWidth < 700 ? 0.62 : 1);
+      // two taps of "+" (1.25 each) from the old default: 1 -> 1.56 on wide screens, 0.62 -> 0.97 on phones
+      s.focus(ROOT.gx, ROOT.gy - 1, window.innerWidth < 700 ? 0.97 : 1.56);
       s.setBalanceAnchor(() => {
         const gem = document.querySelector("[data-balance-gem]");
         const canvas = document.querySelector(".scene-canvas");
