@@ -29,7 +29,9 @@ async function connect(): Promise<Database> {
   }
 
   const ssl = /sslmode=require|neon\.tech|supabase\.co/.test(url) ? { rejectUnauthorized: false } : undefined;
-  const pool = new Pool({ connectionString: url, max: 10, ssl });
+  // Serverless platforms start many short-lived instances; a small pool per instance keeps the
+  // database's connection limit from being exhausted.
+  const pool = new Pool({ connectionString: url, max: process.env.VERCEL ? 3 : 10, ssl });
   return drizzle(pool, { schema }) as NodePgDatabase<typeof schema> as unknown as Database;
 }
 
