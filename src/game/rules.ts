@@ -10,7 +10,7 @@
  * upgrades cost crystals, which are the sinks that keep the economy bounded.
  */
 
-export const DEFAULT_SIGNUP_BONUS = 1000;
+export const DEFAULT_SIGNUP_BONUS = 10000;
 export const MAX_LEVEL = 10;
 /** Looks change up to this many completed runs / levels. */
 export const MAX_LOOK = 6;
