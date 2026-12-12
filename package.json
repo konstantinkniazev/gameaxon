@@ -10,7 +10,8 @@
     "type-check": "tsc --noEmit",
     "test": "vitest --run",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "node scripts/migrate.mjs"
+    "db:migrate": "node scripts/migrate.mjs",
+    "vercel-build": "node scripts/vercel-build.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
