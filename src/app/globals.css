@@ -85,6 +85,11 @@ h1, h2, h3, p { margin: 0; }
 .balance > div { display: flex; flex-direction: column; line-height: 1.1; }
 .balance b { font-size: 20px; font-variant-numeric: tabular-nums; }
 .balance span { font-size: 11.5px; color: var(--ink-dim); }
+.balance .balance-gem { display: inline-flex; line-height: 0; }
+.balance .balance-gem.pop { animation: gem-pop .38s ease-out; }
+.balance b.pop-text { animation: text-pop .38s ease-out; }
+@keyframes gem-pop { 0% { transform: scale(1); filter: none; } 35% { transform: scale(1.45); filter: drop-shadow(0 0 8px #7ff0ff); } 100% { transform: scale(1); filter: none; } }
+@keyframes text-pop { 0% { color: inherit; } 35% { color: #8cefff; } 100% { color: inherit; } }
 .hud-side { position: absolute; right: 12px; top: 76px; display: flex; flex-direction: column; gap: 8px; }
 .toolbar { position: absolute; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(280px, calc(100vw - 32px)); }
 .hint-banner { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); padding: 10px 14px; border-radius: 14px; display: flex; align-items: center; gap: 8px; font-weight: 700; max-width: calc(100vw - 100px); animation: drop 0.25s ease-out; }

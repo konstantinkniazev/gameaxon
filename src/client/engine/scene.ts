@@ -1,12 +1,14 @@
-import type { MineKindId } from "@/game/rules";
-import { MAP_H, MAP_W, TOWN, decorationAt, hasTree, isBuildable } from "@/game/world";
-import { Birds, Butterflies, drawCloudShadows, drawFireflies, drawTint, drawWater, skyAt, drawSkyBehind, type Sky } from "./atmosphere";
+import { accruedYield, type MineKindId } from "@/game/rules";
+import { CENTER, TOWN, allCells, decorationAt, hasTree, isBuildable } from "@/game/world";
+import { Birds, Butterflies, CloudSea, drawCloudShadows, drawFireflies, drawMist, drawTint, drawWater, skyAt, drawSkyBehind, type Sky } from "./atmosphere";
 import type { FX, Light } from "./fx";
 import { Folk, type MineSpot } from "./folk";
-import { TH, TW, WORLD, clamp, diamondPath, isoX, isoY, worldToTile } from "./iso";
+import { GemFlight } from "./gems";
+import { HEX_HALF_H, HEX_ROW, SPRITE_SCALE, WORLD, cellX, cellY, clamp, hexPath, worldToCell } from "./iso";
 import { drawMine, mineHeight, type MineVisual } from "./mines";
 import { Particles } from "./particles";
 import { drawDecoration, drawTownHall, drawTree } from "./props";
+import { placeSprite } from "./sprite";
 import { GROUND_SCALE, buildRoadNet, drawRoads, paintGround, pathTo, ROOT, type Ground } from "./terrain";
 
 export type SceneEvents = {
@@ -25,7 +27,7 @@ export type SceneOptions = {
 type Floater = { x: number; y: number; text: string; life: number; color: string };
 type Draw = { depth: number; fn: () => void };
 
-const MIN_ZOOM = 0.45;
+const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 2.4;
 
 export class Scene {
@@ -35,6 +37,10 @@ export class Scene {
   private folk = new Folk(this.net, ROOT);
   private birds = new Birds();
   private butterflies = new Butterflies();
+  private sea = new CloudSea();
+  private gemsFlying = new GemFlight();
+  /** Screen position (CSS px, canvas-relative) that diamonds fly to – the balance chip. */
+  private balanceAnchor: (() => { x: number; y: number } | null) | null = null;
   private particles = new Particles();
   private raf = 0;
   private last = 0;
@@ -56,6 +62,7 @@ export class Scene {
   private hover: { gx: number; gy: number } | null = null;
   private roadTiles = new Set<number>();
   private staticItems: { depth: number; kind: "tree" | "deco"; gx: number; gy: number; deco?: "flowers" | "rock" | "grass" }[] = [];
+  private zoomPulse = 0;
 
   private cam = { x: 0, y: 0, zoom: 1 };
   /** Screen area covered by UI panels; the "centre" of the view is the free area that is left. */
@@ -77,18 +84,17 @@ export class Scene {
     if (!ctx) throw new Error("Canvas 2D is not available");
     this.ctx = ctx;
     this.ground = paintGround();
-    for (let gy = 0; gy < MAP_H; gy++) {
-      for (let gx = 0; gx < MAP_W; gx++) {
-        if (hasTree(gx, gy)) this.staticItems.push({ depth: gx + gy + 1, kind: "tree", gx, gy });
-        else {
-          const deco = decorationAt(gx, gy);
-          if (deco) this.staticItems.push({ depth: gx + gy + 1, kind: "deco", gx, gy, deco });
-        }
+    for (const [gx, gy] of allCells()) {
+      const depth = cellY(gx, gy) + cellX(gx, gy) * 0.0001;
+      if (hasTree(gx, gy)) this.staticItems.push({ depth, kind: "tree", gx, gy });
+      else {
+        const deco = decorationAt(gx, gy);
+        if (deco) this.staticItems.push({ depth, kind: "deco", gx, gy, deco });
       }
     }
     this.staticItems.sort((a, b) => a.depth - b.depth);
     this.resize();
-    this.focus(TOWN.gx + 5, TOWN.gy + 5, 1);
+    this.focus(ROOT.gx, ROOT.gy - 1, 1);
     this.bind();
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
@@ -132,8 +138,8 @@ export class Scene {
 
   /** Centre the view on a tile. Pass `smooth` to glide there instead of jumping. */
   focus(gx: number, gy: number, zoom?: number, smooth = false) {
-    const x = isoX(gx, gy);
-    const y = isoY(gx, gy);
+    const x = cellX(gx, gy);
+    const y = cellY(gx, gy);
     const z = clamp(zoom ?? this.cam.zoom, MIN_ZOOM, MAX_ZOOM);
     if (smooth) {
       this.goal = { x, y, zoom: z };
@@ -159,17 +165,43 @@ export class Scene {
     return (this.h - this.inset.b) / 2;
   }
 
+  /** Zoom around the centre of the visible area (used by the + / − buttons). */
   zoomBy(factor: number) {
+    // Any running glide would pull the zoom back to its own goal, so a manual zoom cancels it.
+    this.goal = null;
     this.cam.zoom = clamp(this.cam.zoom * factor, MIN_ZOOM, MAX_ZOOM);
     this.clampCamera();
+  }
+
+  /** Where flying diamonds should land, in canvas-relative CSS pixels. */
+  setBalanceAnchor(fn: (() => { x: number; y: number } | null) | null) {
+    this.balanceAnchor = fn;
+  }
+
+  /** World position -> canvas-relative CSS pixels. */
+  worldToScreen(wx: number, wy: number) {
+    return { x: (wx - this.cam.x) * this.cam.zoom + this.cxp(), y: (wy - this.cam.y) * this.cam.zoom + this.cyp() };
+  }
+
+  /**
+   * Diamonds fly from a mine to the balance chip. `onArrive` is called per gem with its share
+   * of `total`; returns false when there is nowhere to fly (caller should then credit at once).
+   */
+  flyGems(mineId: string, total: number, onArrive: (share: number) => void): boolean {
+    const m = this.mines.find((v) => v.id === mineId);
+    const to = this.balanceAnchor?.();
+    if (!m || !to) return false;
+    const from = this.worldToScreen(cellX(m.gx, m.gy), cellY(m.gx, m.gy) - mineHeight(m.kind, m.tier) * SPRITE_SCALE * 0.6);
+    this.gemsFlying.launchWith(from, to, total, onArrive);
+    return true;
   }
 
   /** A burst of gems and a floating label above a mine. */
   celebrate(mineId: string, text: string) {
     const m = this.mines.find((v) => v.id === mineId);
     if (!m) return;
-    const x = isoX(m.gx + 0.5, m.gy + 0.5);
-    const y = isoY(m.gx + 0.5, m.gy + 0.5) - mineHeight(m.kind, m.tier) * 0.7;
+    const x = cellX(m.gx, m.gy);
+    const y = cellY(m.gx, m.gy) - mineHeight(m.kind, m.tier) * SPRITE_SCALE * 0.7;
     this.floaters.push({ x, y, text, life: 0, color: "#7ff0ff" });
     for (let i = 0; i < 16; i++) {
       this.particles.add({
@@ -188,8 +220,8 @@ export class Scene {
 
   /** Little dust cloud + hammering when something is built or upgraded. */
   puff(gx: number, gy: number) {
-    const x = isoX(gx + 0.5, gy + 0.5);
-    const y = isoY(gx + 0.5, gy + 0.5);
+    const x = cellX(gx, gy);
+    const y = cellY(gx, gy);
     for (let i = 0; i < 14; i++) {
       this.particles.add({
         kind: "dust",
@@ -234,7 +266,7 @@ export class Scene {
   private clampCamera() {
     const halfW = this.w / 2 / this.cam.zoom;
     const halfH = this.h / 2 / this.cam.zoom;
-    const margin = 120;
+    const margin = 220;
     const minX = WORLD.minX - margin + Math.min(halfW, (WORLD.maxX - WORLD.minX) / 2);
     const maxX = WORLD.maxX + margin - Math.min(halfW, (WORLD.maxX - WORLD.minX) / 2);
     const minY = WORLD.minY - margin + Math.min(halfH, (WORLD.maxY - WORLD.minY) / 2);
@@ -316,6 +348,9 @@ export class Scene {
       this.cam.y += before.y - after.y;
       this.clampCamera();
     };
+    const noGesture = (e: Event) => e.preventDefault();
+    c.addEventListener("gesturestart", noGesture);
+    c.addEventListener("gesturechange", noGesture);
     c.addEventListener("pointerdown", down);
     c.addEventListener("pointermove", move);
     c.addEventListener("pointerup", up);
@@ -325,6 +360,8 @@ export class Scene {
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(c);
     this.cleanup.push(() => {
+      c.removeEventListener("gesturestart", noGesture);
+      c.removeEventListener("gesturechange", noGesture);
       c.removeEventListener("pointerdown", down);
       c.removeEventListener("pointermove", move);
       c.removeEventListener("pointerup", up);
@@ -337,21 +374,21 @@ export class Scene {
 
   private tileAtScreen(px: number, py: number) {
     const w = this.toWorld(px, py);
-    const t = worldToTile(w.x, w.y);
-    return { gx: Math.floor(t.gx), gy: Math.floor(t.gy), wx: w.x, wy: w.y };
+    const c = worldToCell(w.x, w.y);
+    return { gx: c.gx, gy: c.gy, wx: w.x, wy: w.y };
   }
 
   private mineAtScreen(px: number, py: number): MineVisual | null {
     const { wx, wy, gx, gy } = this.tileAtScreen(px, py);
     let best: MineVisual | null = null;
-    let bestDepth = -1;
+    let bestDepth = -Infinity;
     for (const m of this.mines) {
-      const ax = isoX(m.gx + 0.5, m.gy + 0.5);
-      const ay = isoY(m.gx + 0.5, m.gy + 0.5);
-      const hit = (Math.abs(wx - ax) < 30 && wy > ay - mineHeight(m.kind, m.tier) && wy < ay + 18) || (m.gx === gx && m.gy === gy);
-      if (hit && m.gx + m.gy > bestDepth) {
+      const ax = cellX(m.gx, m.gy);
+      const ay = cellY(m.gx, m.gy);
+      const hit = (Math.abs(wx - ax) < 40 && wy > ay - mineHeight(m.kind, m.tier) * SPRITE_SCALE && wy < ay + HEX_HALF_H) || (m.gx === gx && m.gy === gy);
+      if (hit && ay > bestDepth) {
         best = m;
-        bestDepth = m.gx + m.gy;
+        bestDepth = ay;
       }
     }
     return best;
@@ -412,8 +449,13 @@ export class Scene {
       this.cam.x += (this.goal.x - this.cam.x) * ease;
       this.cam.y += (this.goal.y - this.cam.y) * ease;
       this.cam.zoom += (this.goal.zoom - this.cam.zoom) * ease;
-      if (Math.abs(this.goal.x - this.cam.x) < 0.3 && Math.abs(this.goal.y - this.cam.y) < 0.3) this.goal = null;
+      const px = this.cam.x;
+      const py = this.cam.y;
       this.clampCamera();
+      const arrived = Math.abs(this.goal.x - this.cam.x) < 0.5 && Math.abs(this.goal.y - this.cam.y) < 0.5 && Math.abs(this.goal.zoom - this.cam.zoom) < 0.004;
+      // the clamp can make the goal unreachable: stop gliding when the camera no longer moves
+      const stuck = Math.abs(px - this.cam.x) < 0.01 && Math.abs(py - this.cam.y) < 0.01 && Math.abs(this.goal.zoom - this.cam.zoom) < 0.004;
+      if (arrived || stuck) this.goal = null;
     }
     this.folk.update(dt);
     this.birds.update(dt, this.w, this.h);
@@ -459,6 +501,9 @@ export class Scene {
     };
     const visible = (x: number, y: number, up = 120) => x > view.x0 && x < view.x1 && y > view.y0 + 140 - up && y < view.y1;
 
+    // sea of clouds the island floats in (behind everything, drifts very slowly)
+    this.sea.draw(ctx, this.t, this.quality);
+
     // ground
     ctx.drawImage(
       this.ground.canvas,
@@ -467,7 +512,7 @@ export class Scene {
       this.ground.canvas.width / GROUND_SCALE,
       this.ground.canvas.height / GROUND_SCALE,
     );
-    drawWater(ctx, this.t, view);
+    drawWater(ctx, this.t);
     drawRoads(ctx, this.roadTiles);
     if (this.quality === 1) drawCloudShadows(ctx, this.t, sky.night);
 
@@ -479,22 +524,46 @@ export class Scene {
     // collect depth-sorted drawables
     const items: Draw[] = [];
     for (const it of this.staticItems) {
-      const x = isoX(it.gx + 0.5, it.gy + 0.5);
-      const y = isoY(it.gx + 0.5, it.gy + 0.5);
-      if (!visible(x, y, it.kind === "tree" ? 70 : 20)) continue;
+      const x = cellX(it.gx, it.gy);
+      const y = cellY(it.gx, it.gy);
+      if (!visible(x, y, it.kind === "tree" ? 110 : 30)) continue;
       items.push({
         depth: it.depth,
-        fn: () => (it.kind === "tree" ? drawTree(ctx, fx, it.gx, it.gy) : drawDecoration(ctx, fx, it.deco as "flowers" | "rock" | "grass", it.gx, it.gy)),
+        fn: () =>
+          it.kind === "tree"
+            ? placeSprite(ctx, fx, it.gx, it.gy, (f) => drawTree(ctx, f, it.gx, it.gy), 1.3)
+            : placeSprite(ctx, fx, it.gx, it.gy, (f) => drawDecoration(ctx, f, it.deco as "flowers" | "rock" | "grass", it.gx, it.gy), 1.35),
       });
     }
-    items.push({ depth: TOWN.gx + TOWN.size / 2 + TOWN.gy + TOWN.size / 2 + 0.6, fn: () => drawTownHall(ctx, fx) });
+    // the town hall stands on the centre cell and the ring around it; it is drawn after the cells behind it
+    items.push({
+      depth: cellY(TOWN.gx, TOWN.gy + 1) + 0.5,
+      fn: () => placeSprite(ctx, fx, TOWN.gx, TOWN.gy, (f) => drawTownHall(ctx, f), 1.0),
+    });
 
     for (const m of this.mines) {
-      const x = isoX(m.gx + 0.5, m.gy + 0.5);
-      const y = isoY(m.gx + 0.5, m.gy + 0.5);
-      if (!visible(x, y, mineHeight(m.kind, m.tier) + 40)) continue;
-      const v: MineVisual = { ...m, working: m.endMs != null && now < m.endMs };
-      items.push({ depth: m.gx + m.gy + 1, fn: () => drawMine(ctx, fx, v) });
+      const x = cellX(m.gx, m.gy);
+      const y = cellY(m.gx, m.gy);
+      if (!visible(x, y, mineHeight(m.kind, m.tier) * SPRITE_SCALE + 40)) continue;
+      const working = m.endMs != null && now < m.endMs;
+      const v: MineVisual = { ...m, working };
+      items.push({ depth: y + 1 + x * 0.0001, fn: () => placeSprite(ctx, fx, m.gx, m.gy, (f) => drawMine(ctx, f, v)) });
+      if (working && this.quality === 1) {
+        // a small diamond keeps popping out of a working mine, so earning is visible
+        fx.every(`earn:${m.id}`, 1.9, () => {
+          fx.particles.add({
+            kind: "coin",
+            x: x + (Math.random() - 0.5) * 26,
+            y: y - mineHeight(m.kind, m.tier) * SPRITE_SCALE * 0.45,
+            vx: (Math.random() - 0.5) * 8,
+            vy: -22 - Math.random() * 10,
+            life: 0,
+            max: 1.7,
+            size: 4.5,
+            color: "#8cefff",
+          });
+        });
+      }
     }
     if (this.ghost && !this.opts.decorative) {
       const g = this.ghost;
@@ -504,18 +573,21 @@ export class Scene {
         depth: 10000,
         fn: () => {
           this.drawTileMark(g.gx, g.gy, ok ? "rgba(120,255,170,.55)" : "rgba(255,110,110,.55)");
-          drawMine(ctx, fx, v);
+          placeSprite(ctx, fx, g.gx, g.gy, (f) => drawMine(ctx, f, v));
         },
       });
     }
     for (const p of this.folk.people) {
-      const x = isoX(p.x, p.y);
-      const y = isoY(p.x, p.y);
-      if (!visible(x, y, 30)) continue;
-      items.push({ depth: p.x + p.y, fn: () => this.folk.draw(ctx, fx, p) });
+      const x = cellX(p.x, p.y);
+      const y = cellY(p.x, p.y);
+      if (!visible(x, y, 40)) continue;
+      items.push({ depth: y + 0.4, fn: () => this.folk.draw(ctx, fx, p) });
     }
     items.sort((a, b) => a.depth - b.depth);
     for (const it of items) it.fn();
+
+    // mist along the rim of the island: its edge dissolves into the clouds instead of ending abruptly
+    drawMist(ctx, this.t, this.quality);
 
     this.butterflies.draw(ctx, this.t, sky.night);
     this.particles.draw(ctx);
@@ -548,12 +620,19 @@ export class Scene {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     drawSkyBehind(ctx, this.w, this.h, sky, this.t, this.cam.x, this.quality);
     this.birds.draw(ctx, this.t, sky.night);
+
+    // diamonds flying to the balance chip: drawn last, in screen space, never tinted by the night
+    if (this.gemsFlying.active) {
+      const target = this.balanceAnchor?.() ?? null;
+      this.gemsFlying.update(dt, target);
+      this.gemsFlying.draw(ctx, target);
+    }
   }
 
   private drawTileMark(gx: number, gy: number, fill: string) {
     const ctx = this.ctx;
     ctx.fillStyle = fill;
-    diamondPath(ctx, isoX(gx, gy), isoY(gx, gy));
+    hexPath(ctx, cellX(gx, gy), cellY(gx, gy), 0.96);
     ctx.fill();
     ctx.strokeStyle = "rgba(255,255,255,.8)";
     ctx.lineWidth = 2;
@@ -563,84 +642,111 @@ export class Scene {
   private drawBuildGrid() {
     const ctx = this.ctx;
     const pulse = 0.5 + 0.5 * Math.sin(this.t * 3);
-    ctx.lineWidth = 1;
-    for (let gy = 0; gy < MAP_H; gy++) {
-      for (let gx = 0; gx < MAP_W; gx++) {
-        if (!isBuildable(gx, gy) || this.mines.some((m) => m.gx === gx && m.gy === gy)) continue;
-        const hov = this.hover && this.hover.gx === gx && this.hover.gy === gy;
-        ctx.fillStyle = hov ? "rgba(120,255,170,.5)" : `rgba(255,255,255,${0.07 + pulse * 0.05})`;
-        diamondPath(ctx, isoX(gx, gy), isoY(gx, gy), TW * 0.94, TH * 0.94);
-        ctx.translate(0, TH * 0.03);
-        ctx.fill();
-        ctx.strokeStyle = hov ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.28)";
-        ctx.stroke();
-        ctx.translate(0, -TH * 0.03);
-      }
+    ctx.lineWidth = 1.2;
+    for (const [gx, gy] of allCells()) {
+      if (!isBuildable(gx, gy) || this.mines.some((m) => m.gx === gx && m.gy === gy)) continue;
+      const hov = this.hover && this.hover.gx === gx && this.hover.gy === gy;
+      hexPath(ctx, cellX(gx, gy), cellY(gx, gy), 0.9);
+      ctx.fillStyle = hov ? "rgba(120,255,170,.5)" : `rgba(255,255,255,${0.1 + pulse * 0.07})`;
+      ctx.fill();
+      ctx.strokeStyle = hov ? "rgba(255,255,255,.95)" : "rgba(255,255,255,.4)";
+      ctx.stroke();
     }
   }
 
-  /** Progress rings, "ready" markers and the selection halo. */
+  /** Progress rings, earnings counters, "ready" markers and the selection halo. */
   private drawOverlays(now: number) {
     const ctx = this.ctx;
     for (const m of this.mines) {
-      const x = isoX(m.gx + 0.5, m.gy + 0.5);
-      const y = isoY(m.gx + 0.5, m.gy + 0.5);
-      const top = y - mineHeight(m.kind, m.tier) - 14;
+      const x = cellX(m.gx, m.gy);
+      const y = cellY(m.gx, m.gy);
+      const top = y - mineHeight(m.kind, m.tier) * SPRITE_SCALE - 22;
       const working = m.endMs != null && now < m.endMs;
       if (m.id === this.selectedId) {
         const pulse = 0.5 + 0.5 * Math.sin(this.t * 4);
         ctx.strokeStyle = `rgba(255,255,255,${0.7 + pulse * 0.3})`;
-        ctx.lineWidth = 3;
-        diamondPath(ctx, isoX(m.gx, m.gy), isoY(m.gx, m.gy), TW * 1.02, TH * 1.02);
+        ctx.lineWidth = 3.5;
+        hexPath(ctx, x, y, 1.0);
         ctx.stroke();
         ctx.strokeStyle = `rgba(80,210,255,${0.5 + pulse * 0.4})`;
-        ctx.lineWidth = 1.5;
-        diamondPath(ctx, isoX(m.gx, m.gy), isoY(m.gx, m.gy), TW * 1.1, TH * 1.1);
+        ctx.lineWidth = 2;
+        hexPath(ctx, x, y, 1.1);
         ctx.stroke();
       }
       if (working && m.endMs != null) {
         const total = m.endMs - (m.startMs ?? m.endMs);
         const p = total > 0 ? clamp(1 - (m.endMs - now) / total, 0, 1) : 0;
-        ctx.fillStyle = "rgba(14,22,40,.78)";
+        const R = 16;
+        ctx.fillStyle = "rgba(14,22,40,.82)";
         ctx.beginPath();
-        ctx.arc(x, top, 11, 0, Math.PI * 2);
+        ctx.arc(x, top, R + 3, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,.2)";
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(255,255,255,.22)";
+        ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.arc(x, top, 8, 0, Math.PI * 2);
+        ctx.arc(x, top, R - 2, 0, Math.PI * 2);
         ctx.stroke();
         ctx.strokeStyle = "#5ee6ff";
         ctx.lineCap = "round";
         ctx.beginPath();
-        ctx.arc(x, top, 8, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2);
+        ctx.arc(x, top, R - 2, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2);
         ctx.stroke();
-      } else {
-        const bob = Math.sin(this.t * 3 + m.gx) * 3;
-        ctx.fillStyle = "rgba(255,200,60,.96)";
+        // a tiny diamond in the ring
+        ctx.fillStyle = "#c9f7ff";
         ctx.beginPath();
-        ctx.arc(x, top + bob, 11, 0, Math.PI * 2);
+        ctx.moveTo(x, top - 6);
+        ctx.lineTo(x + 5, top - 1);
+        ctx.lineTo(x, top + 7);
+        ctx.lineTo(x - 5, top - 1);
+        ctx.closePath();
+        ctx.fill();
+        // live earnings: what the run has accrued so far
+        if (m.run) {
+          const earned = accruedYield({ kind: m.kind, amount: m.run.amount, minutes: m.run.minutes, seed: m.run.seed, level: m.run.level }, (now - (m.startMs ?? now)) / 60000);
+          const label = `+${earned < 10 ? earned.toFixed(1) : Math.round(earned).toString()}`;
+          ctx.font = "bold 13px system-ui, sans-serif";
+          const w = ctx.measureText(label).width + 14;
+          ctx.fillStyle = "rgba(14,22,40,.86)";
+          ctx.beginPath();
+          ctx.roundRect(x - w / 2, top + R + 5, w, 19, 10);
+          ctx.fill();
+          ctx.fillStyle = "#8cefff";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, x, top + R + 15);
+        }
+      } else {
+        const bob = Math.sin(this.t * 3 + m.gx) * 3.5;
+        ctx.fillStyle = "rgba(255,200,60,.97)";
+        ctx.beginPath();
+        ctx.arc(x, top + bob, 16, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = "#fff6cf";
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.5;
         ctx.stroke();
         ctx.fillStyle = "#5a3b00";
-        ctx.font = "bold 14px system-ui, sans-serif";
+        ctx.font = "bold 20px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText("!", x, top + bob + 1);
       }
       if ((m.level ?? 0) > 0) {
-        ctx.fillStyle = "rgba(14,22,40,.82)";
-        const w = 28;
+        const label = `${m.level}`;
+        // a small level badge on the shoulder of the ring
+        const bx = x + 15;
+        const by = top - 14;
+        ctx.fillStyle = "#ffcf3f";
         ctx.beginPath();
-        ctx.roundRect(x - w / 2, top + 14, w, 13, 6);
+        ctx.arc(bx, by, 10, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = "#ffe27a";
-        ctx.font = "bold 10px system-ui, sans-serif";
+        ctx.strokeStyle = "rgba(14,22,40,.9)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "#3b2700";
+        ctx.font = "bold 13px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(`ур. ${m.level}`, x, top + 20.8);
+        ctx.fillText(label, bx, by + 0.5);
       }
     }
     ctx.textBaseline = "alphabetic";
@@ -652,9 +758,9 @@ export class Scene {
       f.life += dt;
       const k = f.life / 2.2;
       ctx.globalAlpha = clamp(1 - k * k, 0, 1);
-      ctx.font = "bold 18px system-ui, sans-serif";
+      ctx.font = "bold 26px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 5;
       ctx.strokeStyle = "rgba(10,25,45,.85)";
       ctx.strokeText(f.text, f.x, f.y - k * 46);
       ctx.fillStyle = f.color;

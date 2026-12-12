@@ -155,8 +155,8 @@ export function drawDecoration(
 /* -------------------------------- town hall ------------------------------- */
 
 export function drawTownHall(ctx: CanvasRenderingContext2D, fx: FX) {
-  const cx = TOWN.gx + TOWN.size / 2;
-  const cy = TOWN.gy + TOWN.size / 2;
+  const cx = TOWN.gx + 0.5;
+  const cy = TOWN.gy + 0.5;
   groundShadow(ctx, cx + 0.2, cy + 0.3, 70, 26, 0.3);
 
   // low stone platform

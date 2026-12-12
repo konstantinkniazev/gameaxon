@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { api, ApiError } from "@/client/api";
 import type { MineVisual } from "@/client/engine/mines";
 import type { Scene } from "@/client/engine/scene";
+import { CENTER, buildableCells } from "@/game/world";
 import { SceneView } from "./SceneView";
 import { Gem } from "./Gem";
 
@@ -23,14 +24,20 @@ function demoMines(): MineVisual[] {
     startMs: Date.now() - 1000 * 60 * 10,
     seed: id.length * 977,
   });
-  return [
-    m("d1", "vein", 9, 8, 4),
-    m("d2", "ore", 12, 11, 3),
-    m("d3", "shaft", 8, 12, 5),
-    m("d4", "vein", 14, 7, 2),
-    m("d5", "ore", 11, 15, 1),
-    m("d6", "shaft", 16, 12, 2),
+  const cells = buildableCells();
+  const pick = (i: number) => cells[Math.min(i, cells.length - 1)];
+  const spec: [string, MineVisual["kind"], number, number][] = [
+    ["d1", "vein", 1, 4],
+    ["d2", "ore", 4, 3],
+    ["d3", "shaft", 8, 5],
+    ["d4", "vein", 12, 2],
+    ["d5", "ore", 17, 1],
+    ["d6", "shaft", 23, 2],
   ];
+  return spec.map(([id, kind, i, tier]) => {
+    const [gx, gy] = pick(i);
+    return m(id, kind, gx, gy, tier);
+  });
 }
 
 type Props = { onAuthed: () => void };
@@ -47,7 +54,7 @@ export function MenuScreen({ onAuthed }: Props) {
 
   function onReady(scene: Scene) {
     // Look at the town from the left so it sits to the right of the card on wide screens.
-    scene.focus(window.innerWidth > 900 ? 6.5 : 11, window.innerWidth > 900 ? 14.5 : 10, window.innerWidth > 900 ? 0.95 : 0.8);
+    scene.focus(window.innerWidth > 900 ? CENTER - 2.4 : CENTER, window.innerWidth > 900 ? CENTER + 0.6 : CENTER - 0.6, window.innerWidth > 900 ? 0.95 : 0.6);
     scene.setMines(mines);
   }
 

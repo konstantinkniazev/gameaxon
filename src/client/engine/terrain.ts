@@ -1,26 +1,35 @@
-import { MAP_H, MAP_W, TOWN, decorationAt, hash2, isTown, isWalkable, isWater } from "@/game/world";
-import { SOIL, TH, TW, WORLD, diamondPath, isoX, isoY, shade } from "./iso";
+import { ROOT, allCells, cellKey, decorationAt, hash2, inMap, isTown, isWalkable, isWater, neighbors, MAP_W } from "@/game/world";
+import { HEX_HALF_H, HEX_W, SOIL, WORLD, cellX, cellY, hexCorners, hexPath, shade } from "./iso";
 
 export const GROUND_SCALE = 2;
-const PAD = 60;
+const PAD = 120;
 
 export type Ground = { canvas: HTMLCanvasElement; ox: number; oy: number };
 
-/** Where every road starts: the square in front of the town hall. */
-export const ROOT = { gx: TOWN.gx + TOWN.size, gy: TOWN.gy + TOWN.size };
+export { ROOT, decorationAt };
 
 function grassColor(gx: number, gy: number): string {
   const v = hash2(gx, gy, 3);
-  const base = [96 + v * 18, 168 + v * 22, 74 + v * 14];
+  const base = [98 + v * 16, 170 + v * 20, 76 + v * 12];
   // gentle large-scale colour drift so the meadow doesn't look tiled
-  const drift = Math.sin(gx * 0.45) * Math.cos(gy * 0.4) * 9;
+  const drift = Math.sin(gx * 0.9) * Math.cos(gy * 0.8) * 8;
   return `rgb(${(base[0] + drift) | 0},${(base[1] + drift) | 0},${(base[2] + drift * 0.5) | 0})`;
 }
+
+/** Directions to the neighbour across each edge i of a cell (edge i joins corner i and i+1). */
+const EDGE_DIR: [number, number][] = [
+  [1, -1], // upper right
+  [1, 0], // right
+  [0, 1], // lower right
+  [-1, 1], // lower left
+  [-1, 0], // left
+  [0, -1], // upper left
+];
 
 export function paintGround(): Ground {
   const s = GROUND_SCALE;
   const width = Math.ceil((WORLD.maxX - WORLD.minX + PAD * 2) * s);
-  const height = Math.ceil((WORLD.maxY - WORLD.minY + PAD * 2) * s);
+  const height = Math.ceil((WORLD.maxY - WORLD.minY + PAD * 2 + 60) * s);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -29,121 +38,158 @@ export function paintGround(): Ground {
   const ox = -WORLD.minX + PAD;
   const oy = -WORLD.minY + PAD;
   ctx.scale(s, s);
+  ctx.translate(ox, oy);
 
-  // Soil walls first (they sit below the tiles' south edges).
-  const wall = (x1: number, y1: number, x2: number, y2: number, dark: number) => {
-    const g = ctx.createLinearGradient(0, y1 + oy, 0, y1 + oy + SOIL);
-    g.addColorStop(0, shade("#8a6238", dark));
-    g.addColorStop(1, shade("#3e2a18", dark));
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(x1 + ox, y1 + oy);
-    ctx.lineTo(x2 + ox, y2 + oy);
-    ctx.lineTo(x2 + ox, y2 + oy + SOIL);
-    ctx.lineTo(x1 + ox, y1 + oy + SOIL);
-    ctx.closePath();
-    ctx.fill();
-  };
-  for (let gx = 0; gx < MAP_W; gx++) {
-    wall(isoX(gx, MAP_H), isoY(gx, MAP_H), isoX(gx + 1, MAP_H), isoY(gx + 1, MAP_H), -0.05 + (gx % 2) * 0.03);
-  }
-  for (let gy = 0; gy < MAP_H; gy++) {
-    wall(isoX(MAP_W, gy), isoY(MAP_W, gy), isoX(MAP_W, gy + 1), isoY(MAP_W, gy + 1), -0.22 + (gy % 2) * 0.03);
-  }
-  // stones in the soil
-  for (let i = 0; i < 160; i++) {
-    const t = hash2(i, 5, 90);
-    const side = i % 2;
-    const along = hash2(i, 6, 91);
-    const gx = side === 0 ? along * MAP_W : MAP_W;
-    const gy = side === 0 ? MAP_H : along * MAP_H;
-    const x = isoX(gx, gy) + ox;
-    const y = isoY(gx, gy) + oy + 4 + t * (SOIL - 10);
-    ctx.fillStyle = side === 0 ? "rgba(255,230,190,.16)" : "rgba(0,0,0,.16)";
-    ctx.beginPath();
-    ctx.ellipse(x, y, 3 + hash2(i, 7, 92) * 4, 2 + hash2(i, 8, 93) * 2, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  const cells = allCells();
 
-  for (let gy = 0; gy < MAP_H; gy++) {
-    for (let gx = 0; gx < MAP_W; gx++) {
-      const x = isoX(gx, gy) + ox;
-      const y = isoY(gx, gy) + oy;
-      if (isWater(gx, gy)) {
-        const g = ctx.createLinearGradient(x, y, x, y + TH);
-        g.addColorStop(0, "#4fb0d8");
-        g.addColorStop(1, "#2f86b8");
-        ctx.fillStyle = g;
-        diamondPath(ctx, x, y);
-        ctx.fill();
-        continue;
-      }
-      const beach = gx === 1 || gy === 1;
-      ctx.fillStyle = beach ? (hash2(gx, gy, 4) > 0.5 ? "#e6d49a" : "#decb8e") : grassColor(gx, gy);
-      diamondPath(ctx, x, y);
-      ctx.fill();
-
-      // texture: short blades and specks
-      if (!beach && !isTown(gx, gy)) {
-        for (let i = 0; i < 5; i++) {
-          const a = hash2(gx * 7 + i, gy * 3 + i, 11);
-          const b = hash2(gx * 5 + i, gy * 9 + i, 12);
-          const px = x + (a - 0.5) * TW * 0.55;
-          const py = y + TH / 2 + (b - 0.5) * TH * 0.55;
-          ctx.strokeStyle = i % 2 ? "rgba(255,255,255,.12)" : "rgba(20,70,20,.18)";
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(px + 1, py - 3);
-          ctx.stroke();
-        }
-      }
+  /* ---- soil: a jagged honeycomb cliff under every exposed front edge ---- */
+  const walls: { x1: number; y1: number; x2: number; y2: number; side: 2 | 3; gx: number; gy: number }[] = [];
+  for (const [gx, gy] of cells) {
+    const c = hexCorners(cellX(gx, gy), cellY(gx, gy));
+    for (const side of [2, 3] as const) {
+      const [dx, dy] = EDGE_DIR[side];
+      if (inMap(gx + dx, gy + dy)) continue;
+      walls.push({ x1: c[side][0], y1: c[side][1], x2: c[side + 1][0], y2: c[side + 1][1], side, gx, gy });
     }
   }
-
-  // Plaza in front of the town hall.
-  for (let gy = TOWN.gy - 1; gy <= ROOT.gy + 1; gy++) {
-    for (let gx = TOWN.gx - 1; gx <= ROOT.gx + 1; gx++) {
-      if (isTown(gx, gy) || isWater(gx, gy)) continue;
-      const near = gx > ROOT.gx - 1 && gy > ROOT.gy - 1;
-      if (!near && !(gx === ROOT.gx && gy <= ROOT.gy) && !(gy === ROOT.gy && gx <= ROOT.gx)) continue;
-      const x = isoX(gx, gy) + ox;
-      const y = isoY(gx, gy) + oy;
-      ctx.fillStyle = (gx + gy) % 2 ? "#cdbb98" : "#c4b18c";
-      diamondPath(ctx, x, y);
+  for (const w of walls) {
+    const g = ctx.createLinearGradient(0, Math.min(w.y1, w.y2), 0, Math.max(w.y1, w.y2) + SOIL);
+    const dark = w.side === 2 ? -0.28 : -0.1;
+    g.addColorStop(0, shade("#93683c", dark));
+    g.addColorStop(0.55, shade("#6e4a28", dark));
+    g.addColorStop(1, shade("#3b2816", dark));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(w.x1, w.y1);
+    ctx.lineTo(w.x2, w.y2);
+    ctx.lineTo(w.x2, w.y2 + SOIL);
+    ctx.lineTo(w.x1, w.y1 + SOIL);
+    ctx.closePath();
+    ctx.fill();
+    // strata and pebbles
+    ctx.strokeStyle = "rgba(0,0,0,.14)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 2; i++) {
+      const d = (SOIL * i) / 3 + (hash2(w.gx, w.gy, 60 + i) - 0.5) * 4;
+      ctx.beginPath();
+      ctx.moveTo(w.x1, w.y1 + d);
+      ctx.lineTo(w.x2, w.y2 + d);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 3; i++) {
+      const u = hash2(w.gx + i, w.gy, 70 + w.side);
+      ctx.fillStyle = w.side === 2 ? "rgba(0,0,0,.18)" : "rgba(255,230,190,.16)";
+      ctx.beginPath();
+      ctx.ellipse(w.x1 + (w.x2 - w.x1) * u, w.y1 + (w.y2 - w.y1) * u + 8 + hash2(w.gx, w.gy + i, 71) * (SOIL - 16), 2.6 + u * 2, 1.8, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "rgba(90,70,40,.25)";
+    }
+  }
+  // rocky spikes hanging below, so the island floats instead of ending flat
+  for (const w of walls) {
+    const mx = (w.x1 + w.x2) / 2;
+    const by = (w.y1 + w.y2) / 2 + SOIL;
+    const len = 16 + hash2(w.gx, w.gy, 80 + w.side) * 52;
+    const g = ctx.createLinearGradient(0, by - 4, 0, by + len);
+    g.addColorStop(0, shade("#4a3220", w.side === 2 ? -0.3 : -0.12));
+    g.addColorStop(1, shade("#2a1c10", w.side === 2 ? -0.3 : -0.12));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(w.x1, w.y1 + SOIL - 1);
+    ctx.lineTo(w.x2, w.y2 + SOIL - 1);
+    ctx.lineTo(mx + (hash2(w.gx, w.gy, 82) - 0.5) * 10, by + len);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  /* ---- cells ---- */
+  // a dark seam colour under the tiles gives the honeycomb its visible grid
+  for (const [gx, gy] of cells) {
+    hexPath(ctx, cellX(gx, gy), cellY(gx, gy), 1.004);
+    ctx.fillStyle = isWater(gx, gy) ? "#d9c58c" : isTown(gx, gy) ? "#8d8268" : "#4d8a3c";
+    ctx.fill();
+  }
+
+  for (const [gx, gy] of cells) {
+    const x = cellX(gx, gy);
+    const y = cellY(gx, gy);
+    if (isWater(gx, gy)) {
+      hexPath(ctx, x, y, 0.9);
+      const g = ctx.createLinearGradient(x, y - HEX_HALF_H, x, y + HEX_HALF_H);
+      g.addColorStop(0, "#58b8de");
+      g.addColorStop(1, "#2f86b8");
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.5)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      continue;
+    }
+    const town = isTown(gx, gy);
+    const plaza = gx === ROOT.gx && gy === ROOT.gy;
+    hexPath(ctx, x, y, 0.955);
+    if (town || plaza) ctx.fillStyle = (gx + gy) % 2 ? "#d5c9ab" : "#cbbe9e";
+    else ctx.fillStyle = grassColor(gx, gy);
+    ctx.fill();
+
+    // bevel: light on the upper edges, shade on the lower ones
+    const c = hexCorners(x, y, 0.955);
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = town || plaza ? "rgba(255,255,255,.35)" : "rgba(255,255,230,.22)";
+    ctx.beginPath();
+    ctx.moveTo(c[4][0], c[4][1]);
+    ctx.lineTo(c[5][0], c[5][1]);
+    ctx.lineTo(c[0][0], c[0][1]);
+    ctx.lineTo(c[1][0], c[1][1]);
+    ctx.stroke();
+    ctx.strokeStyle = town || plaza ? "rgba(70,50,20,.28)" : "rgba(10,50,10,.22)";
+    ctx.beginPath();
+    ctx.moveTo(c[1][0], c[1][1]);
+    ctx.lineTo(c[2][0], c[2][1]);
+    ctx.lineTo(c[3][0], c[3][1]);
+    ctx.lineTo(c[4][0], c[4][1]);
+    ctx.stroke();
+
+    if (town || plaza) {
+      // cobbles
+      ctx.strokeStyle = "rgba(90,70,40,.22)";
       ctx.lineWidth = 1;
+      for (let i = 0; i < 4; i++) {
+        const a = hash2(gx * 3 + i, gy, 14) - 0.5;
+        const b = hash2(gx, gy * 3 + i, 15) - 0.5;
+        ctx.strokeRect(x + a * HEX_W * 0.6 - 4, y + b * HEX_HALF_H * 1.1 - 2, 8, 4);
+      }
+      continue;
+    }
+    // texture: short blades and specks
+    for (let i = 0; i < 6; i++) {
+      const a = hash2(gx * 7 + i, gy * 3 + i, 11);
+      const b = hash2(gx * 5 + i, gy * 9 + i, 12);
+      const px = x + (a - 0.5) * HEX_W * 0.62;
+      const py = y + (b - 0.5) * HEX_HALF_H * 1.2;
+      ctx.strokeStyle = i % 2 ? "rgba(255,255,255,.13)" : "rgba(20,70,20,.2)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + 1, py - 3);
       ctx.stroke();
     }
   }
 
-  // Soft darkening towards the edges and a bright rim along the front.
-  for (let gy = 0; gy < MAP_H; gy++) {
-    for (let gx = 0; gx < MAP_W; gx++) {
-      if (isWater(gx, gy)) continue;
-      const edge = Math.min(gx, gy, MAP_W - 1 - gx, MAP_H - 1 - gy);
-      if (edge > 1) continue;
-      const x = isoX(gx, gy) + ox;
-      const y = isoY(gx, gy) + oy;
-      ctx.fillStyle = `rgba(20,60,20,${0.1 - edge * 0.04})`;
-      diamondPath(ctx, x, y);
-      ctx.fill();
+  // Grassy lip and outline along the outer edge of the island.
+  ctx.lineCap = "round";
+  for (const [gx, gy] of cells) {
+    const c = hexCorners(cellX(gx, gy), cellY(gx, gy));
+    for (let side = 0; side < 6; side++) {
+      const [dx, dy] = EDGE_DIR[side];
+      if (inMap(gx + dx, gy + dy)) continue;
+      ctx.strokeStyle = side >= 2 && side <= 3 ? "rgba(30,60,20,.55)" : "rgba(210,255,170,.5)";
+      ctx.lineWidth = side >= 2 && side <= 3 ? 2.4 : 2;
+      ctx.beginPath();
+      ctx.moveTo(c[side][0], c[side][1]);
+      ctx.lineTo(c[(side + 1) % 6][0], c[(side + 1) % 6][1]);
+      ctx.stroke();
     }
-  }
-
-  // Foam where the beach meets the water.
-  ctx.strokeStyle = "rgba(255,255,255,.55)";
-  ctx.lineWidth = 2;
-  for (let i = 0; i < MAP_W; i++) {
-    ctx.beginPath();
-    ctx.moveTo(isoX(i, 1) + ox, isoY(i, 1) + oy);
-    ctx.lineTo(isoX(i + 1, 1) + ox, isoY(i + 1, 1) + oy);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(isoX(1, i) + ox, isoY(1, i) + oy);
-    ctx.lineTo(isoX(1, i + 1) + ox, isoY(1, i + 1) + oy);
-    ctx.stroke();
   }
 
   return { canvas, ox, oy };
@@ -152,16 +198,16 @@ export function paintGround(): Ground {
 /* ------------------------------ road network ----------------------------- */
 
 export type RoadNet = {
-  /** parent[key] = key of the tile one step closer to the town, or -1 for the root. */
+  /** parent[key] = key of the cell one step closer to the town, or -1 for the root. */
   parent: Map<number, number>;
   depth: Map<number, number>;
 };
 
-export const tileKey = (gx: number, gy: number) => gy * MAP_W + gx;
+export const tileKey = cellKey;
 export const keyX = (key: number) => key % MAP_W;
 export const keyY = (key: number) => Math.floor(key / MAP_W);
 
-/** One breadth-first search from the town square gives every tile a path home. */
+/** One breadth-first search from the town plaza gives every cell a path home. */
 export function buildRoadNet(): RoadNet {
   const parent = new Map<number, number>();
   const depth = new Map<number, number>();
@@ -171,16 +217,7 @@ export function buildRoadNet(): RoadNet {
   const queue = [root];
   for (let head = 0; head < queue.length; head++) {
     const k = queue[head];
-    const x = keyX(k);
-    const y = keyY(k);
-    // Prefer to keep going straight along the diagonal so roads look deliberate.
-    const next: [number, number][] = [
-      [x + 1, y],
-      [x, y + 1],
-      [x - 1, y],
-      [x, y - 1],
-    ];
-    for (const [nx, ny] of next) {
+    for (const [nx, ny] of neighbors(keyX(k), keyY(k))) {
       if (!isWalkable(nx, ny)) continue;
       const nk = tileKey(nx, ny);
       if (parent.has(nk)) continue;
@@ -192,7 +229,7 @@ export function buildRoadNet(): RoadNet {
   return { parent, depth };
 }
 
-/** Tiles from the town square to `target`, inclusive. Empty if unreachable. */
+/** Cells from the town plaza to `target`, inclusive. Empty if unreachable. */
 export function pathTo(net: RoadNet, gx: number, gy: number): number[] {
   let k = tileKey(gx, gy);
   if (!net.parent.has(k)) return [];
@@ -208,19 +245,19 @@ export function drawRoads(ctx: CanvasRenderingContext2D, tiles: Set<number>) {
   for (const k of tiles) {
     const gx = keyX(k);
     const gy = keyY(k);
-    const x = isoX(gx, gy);
-    const y = isoY(gx, gy);
+    if (gx === ROOT.gx && gy === ROOT.gy) continue;
+    const x = cellX(gx, gy);
+    const y = cellY(gx, gy);
     const v = hash2(gx, gy, 21);
-    ctx.fillStyle = v > 0.5 ? "#c7a56b" : "#bf9d63";
-    diamondPath(ctx, x, y, TW * 0.94, TH * 0.94);
-    ctx.translate(0, TH * 0.03);
+    hexPath(ctx, x, y, 0.8);
+    ctx.fillStyle = v > 0.5 ? "#c9a96f" : "#c1a068";
     ctx.fill();
-    ctx.translate(0, -TH * 0.03);
-    ctx.fillStyle = "rgba(255,240,200,.35)";
-    ctx.fillRect(x - 6 + v * 10, y + TH / 2 - 2, 2, 1);
-    ctx.fillStyle = "rgba(90,60,30,.25)";
-    ctx.fillRect(x + 4 - v * 12, y + TH / 2 + 3, 2, 1);
+    ctx.strokeStyle = "rgba(120,86,40,.45)";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,240,200,.4)";
+    ctx.fillRect(x - 12 + v * 20, y - 2, 3, 1.5);
+    ctx.fillStyle = "rgba(90,60,30,.3)";
+    ctx.fillRect(x + 8 - v * 22, y + 5, 3, 1.5);
   }
 }
-
-export { decorationAt };

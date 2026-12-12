@@ -46,16 +46,22 @@ export function useCountUp(target: number, ms = 700) {
 
 export function Hud({
   game,
+  held,
+  bump,
   onMenu,
   onZoom,
   onHome,
 }: {
   game: GameState;
+  /** Crystals paid out but still flying to the chip as diamonds. */
+  held: number;
+  /** Increments every time a diamond lands, to replay the little bounce. */
+  bump: number;
   onMenu: () => void;
   onZoom: (f: number) => void;
   onHome: () => void;
 }) {
-  const shown = useCountUp(game.crystals);
+  const shown = useCountUp(Math.max(0, game.crystals - held), 380);
   const working = game.mines.reduce((s, m) => s + (m.run?.amount ?? 0), 0);
   const rank = cityRank(game.mines);
   return (
@@ -71,9 +77,13 @@ export function Hud({
           </div>
         </div>
         <div className="chip glass balance" aria-live="polite">
-          <Gem size={22} />
+          <span key={`g${bump}`} className={bump ? "balance-gem pop" : "balance-gem"} data-balance-gem>
+            <Gem size={24} />
+          </span>
           <div>
-            <b>{fmt(shown)}</b>
+            <b key={`b${bump}`} className={bump ? "pop-text" : undefined}>
+              {fmt(shown)}
+            </b>
             {working > 0 && <span>в работе {fmt(working)}</span>}
           </div>
         </div>
@@ -181,7 +191,7 @@ export function BuildPanel({
         </button>
       </header>
       <p className="muted">
-        Клетка {gx}:{gy}. Постройка начинается вместе с первой добычей — если отказаться, ничего не спишется.
+        Выбрана клетка острова. Постройка начинается вместе с первой добычей — если отказаться, ничего не спишется.
       </p>
       <RunForm kind={kind} level={0} available={game.crystals} fee={buildFee(kind, game.mines.length)} submitLabel="Построить и запустить" busy={busy} onSubmit={onSubmit} />
     </section>

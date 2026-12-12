@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { finalYield, lookTier, type MineKindId } from "@/game/rules";
 import type { GameState } from "@/game/service";
-import { TOWN, isBuildable } from "@/game/world";
+import { ROOT, TOWN, isBuildable } from "@/game/world";
 import { api, ApiError } from "./api";
 import { Scene } from "./engine/scene";
 import type { MineVisual } from "./engine/mines";
@@ -48,6 +48,9 @@ function Game({ onLogout }: { onLogout: () => void }) {
   const [dayNight, setDayNight] = useState(true);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  /** Crystals already paid out but still "in flight" as diamonds: the balance chip waits for them to land. */
+  const [held, setHeld] = useState(0);
+  const [bump, setBump] = useState(0);
 
   const sceneRef = useRef<SceneHandle>(null);
   const gameRef = useRef<GameState | null>(null);
@@ -79,6 +82,21 @@ function Game({ onLogout }: { onLogout: () => void }) {
             const minutes = Math.round((before.run.endMs - before.run.startMs) / 60000);
             const gain = finalYield({ kind: m.kind, amount: before.run.amount, minutes, seed: before.run.seed, level: before.run.level });
             scene()?.celebrate(m.id, gain > 0 ? `+${fmt(gain)}` : "Вклад вернулся");
+            if (gain > 0) {
+              // The balance chip lags behind until the diamonds land on it.
+              let remaining = gain;
+              const settle = (share: number) => {
+                const take = Math.min(share, remaining);
+                if (take <= 0) return;
+                remaining -= take;
+                setHeld((h) => Math.max(0, h - take));
+                setBump((b) => b + 1);
+              };
+              setHeld((h) => h + gain);
+              const flying = scene()?.flyGems(m.id, gain, settle) ?? false;
+              // No scene, no anchor, or a hidden tab (animation paused): never leave the balance behind.
+              window.setTimeout(() => settle(remaining), flying ? 6000 : 0);
+            }
             toast(
               gain > 0
                 ? `Добыча завершена: +${fmt(gain)} кристаллов`
@@ -147,6 +165,9 @@ function Game({ onLogout }: { onLogout: () => void }) {
         startMs: m.run?.startMs ?? null,
         level: m.level,
         seed: hashString(m.id),
+        run: m.run
+          ? { amount: m.run.amount, minutes: Math.max(1, Math.round((m.run.endMs - m.run.startMs) / 60000)), seed: m.run.seed, level: m.run.level }
+          : null,
       })),
     [game],
   );
@@ -174,7 +195,15 @@ function Game({ onLogout }: { onLogout: () => void }) {
 
   const onReady = useCallback(
     (s: Scene) => {
-      s.focus(TOWN.gx + 5, TOWN.gy + 5, window.innerWidth < 700 ? 0.8 : 1);
+      s.focus(ROOT.gx, ROOT.gy - 1, window.innerWidth < 700 ? 0.62 : 1);
+      s.setBalanceAnchor(() => {
+        const gem = document.querySelector("[data-balance-gem]");
+        const canvas = document.querySelector(".scene-canvas");
+        if (!gem || !canvas) return null;
+        const a = gem.getBoundingClientRect();
+        const c = canvas.getBoundingClientRect();
+        return { x: a.left + a.width / 2 - c.left, y: a.top + a.height / 2 - c.top };
+      });
       if (gameRef.current) {
         s.setClock(gameRef.current.now);
         s.setMines(visuals);
@@ -191,7 +220,7 @@ function Game({ onLogout }: { onLogout: () => void }) {
         setMode({ t: "none" });
         if (id) {
           const m = gameRef.current?.mines.find((x) => x.id === id);
-          if (m) scene()?.focus(m.gx + 0.5, m.gy + 0.5, undefined, true);
+          if (m) scene()?.focus(m.gx, m.gy, undefined, true);
         }
       },
       onTileClick: (gx: number, gy: number) => {
@@ -199,12 +228,12 @@ function Game({ onLogout }: { onLogout: () => void }) {
         if (m.t !== "pick") return;
         const taken = gameRef.current?.mines.some((x) => x.gx === gx && x.gy === gy);
         if (!isBuildable(gx, gy) || taken) {
-          toast(taken ? "Эта клетка уже занята." : "Здесь строить нельзя: вода, деревья или площадь у ратуши.", "bad");
+          toast(taken ? "Эта клетка уже занята." : "Здесь строить нельзя: пруд, деревья, ратуша или площадь перед ней.", "bad");
           return;
         }
         setSelectedId(null);
         setMode({ t: "config", kind: m.kind, gx, gy });
-        scene()?.focus(gx + 0.5, gy + 0.5, undefined, true);
+        scene()?.focus(gx, gy, undefined, true);
       },
       onHover: (h: { gx: number; gy: number } | null) => {
         if (modeRef.current.t === "pick" && h) scene()?.setGhost({ kind: (modeRef.current as { kind: MineKindId }).kind, gx: h.gx, gy: h.gy });
@@ -280,9 +309,11 @@ function Game({ onLogout }: { onLogout: () => void }) {
         <>
           <Hud
             game={game}
+            held={held}
+            bump={bump}
             onMenu={() => setMenuOpen(true)}
             onZoom={(f) => scene()?.zoomBy(f)}
-            onHome={() => scene()?.focus(TOWN.gx + 2, TOWN.gy + 2, undefined, true)}
+            onHome={() => scene()?.focus(TOWN.gx, TOWN.gy + 1, undefined, true)}
           />
 
           {mode.t === "pick" && (

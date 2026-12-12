@@ -4,7 +4,7 @@ import { createTestDb, createUser } from "@/test/db";
 import { schema, type Database } from "@/db";
 import { buildMine, getState, startRun, upgradeMine, GameError } from "./service";
 import { buildFee, finalYield, upgradeCost } from "./rules";
-import { MAP_H, MAP_W, isBuildable } from "./world";
+import { TOWN, buildableCells, inMap, isBuildable } from "./world";
 
 let db: Database;
 let close: () => Promise<void>;
@@ -17,10 +17,7 @@ afterAll(async () => {
 });
 
 function freeTiles(n: number): [number, number][] {
-  const out: [number, number][] = [];
-  for (let x = 0; x < MAP_W && out.length < n; x++)
-    for (let y = 0; y < MAP_H && out.length < n; y++) if (isBuildable(x, y)) out.push([x, y]);
-  return out;
+  return buildableCells().slice(0, n);
 }
 const T0 = new Date("2026-01-01T12:00:00Z");
 const after = (min: number) => new Date(T0.getTime() + min * 60000);
@@ -67,7 +64,7 @@ describe("building", () => {
     const u = await createUser(db, 5000);
     const [gx, gy] = freeTiles(1)[0];
     await rejects(buildMine(db, u.id, { kind: "vein", gx: 0, gy: 0, amount: 100, minutes: 10 }, T0));
-    await rejects(buildMine(db, u.id, { kind: "vein", gx: 3, gy: 3, amount: 100, minutes: 10 }, T0));
+    await rejects(buildMine(db, u.id, { kind: "vein", gx: TOWN.gx, gy: TOWN.gy, amount: 100, minutes: 10 }, T0));
     await rejects(buildMine(db, u.id, { kind: "gold", gx, gy, amount: 100, minutes: 10 }, T0));
     await rejects(buildMine(db, u.id, { kind: "vein", gx, gy, amount: 10, minutes: 10 }, T0));
     await rejects(buildMine(db, u.id, { kind: "vein", gx, gy, amount: 100, minutes: 99999 }, T0));
@@ -199,5 +196,27 @@ describe("invariants", () => {
   it("the database refuses a negative balance", async () => {
     const u = await createUser(db, 10);
     await expect(db.update(schema.users).set({ crystals: -1 }).where(eq(schema.users.id, u.id))).rejects.toThrow();
+  });
+});
+
+describe("honeycomb migration", () => {
+  it("moves mines from the old square map onto free hex cells, keeping their state", async () => {
+    const u = await createUser(db, 1000);
+    const [a, b] = freeTiles(2);
+    await buildMine(db, u.id, { kind: "vein", gx: a[0], gy: a[1], amount: 100, minutes: 10 }, T0);
+    // Simulate rows left behind by migration 0002 (coordinates shifted out of range).
+    await db.insert(schema.mines).values({ userId: u.id, kind: "ore", gx: 1007, gy: 1012, level: 3 });
+    await db.insert(schema.mines).values({ userId: u.id, kind: "vein", gx: 1002, gy: 1002, level: 1 });
+    const s = await getState(db, u.id, T0);
+    expect(s.mines).toHaveLength(3);
+    for (const m of s.mines) {
+      expect(inMap(m.gx, m.gy)).toBe(true);
+      expect(isBuildable(m.gx, m.gy)).toBe(true);
+    }
+    expect(new Set(s.mines.map((m) => `${m.gx},${m.gy}`)).size).toBe(3);
+    expect(s.mines.find((m) => m.kind === "ore")?.level).toBe(3);
+    // the original mine kept its cell
+    expect(s.mines.some((m) => m.gx === a[0] && m.gy === a[1])).toBe(true);
+    expect(s.mines.some((m) => m.gx === b[0] && m.gy === b[1])).toBe(true);
   });
 });

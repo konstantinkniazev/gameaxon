@@ -1,5 +1,5 @@
 import type { MineKindId } from "@/game/rules";
-import { isoX, isoY, shade, wind } from "./iso";
+import { SPRITE_SCALE, hexCorners, hexPath, isoX, isoY, shade, wind } from "./iso";
 import { P, box, boxColors, gableRoof, groundShadow, poly, type Pt } from "./shapes";
 import { drawPerson, randomLook, type Look } from "./folk";
 import type { FX } from "./fx";
@@ -15,6 +15,8 @@ export type MineVisual = {
   /** When set, the scene decides `working` every frame from the (server-synced) clock. */
   endMs?: number | null;
   startMs?: number | null;
+  /** The running deposit, used to show live earnings above the mine. */
+  run?: { amount: number; minutes: number; seed: number; level: number } | null;
   level?: number;
   /** 0..1 progress of the current run. */
   progress?: number;
@@ -104,53 +106,67 @@ function boulder(ctx: CanvasRenderingContext2D, gx: number, gy: number, r: numbe
   poly(ctx, [pts[4], pts[5], pts[6], [x + r * 0.15, y - h * 0.4]], shade(base, -0.28));
 }
 
+/** Footprint of a mine on its honeycomb cell, in sprite units (the whole sprite is scaled up later). */
+const PAD_SCALE = 0.8 / SPRITE_SCALE;
+
 function plot(ctx: CanvasRenderingContext2D, cx: number, cy: number, tier: number) {
-  const e = 0.47;
-  poly(ctx, [P(cx - e, cy - e), P(cx + e, cy - e), P(cx + e, cy + e), P(cx - e, cy + e)], "#8d6e48");
-  const i = 0.38;
-  poly(ctx, [P(cx - i, cy - i), P(cx + i, cy - i), P(cx + i, cy + i), P(cx - i, cy + i)], "#a1815a");
+  const [x, y] = P(cx, cy);
+  hexPath(ctx, x, y, PAD_SCALE);
+  ctx.fillStyle = "#8d6e48";
+  ctx.fill();
+  hexPath(ctx, x, y, PAD_SCALE * 0.82);
+  ctx.fillStyle = "#a1815a";
+  ctx.fill();
   if (tier >= 3) {
-    poly(ctx, [P(cx - e, cy - e), P(cx + e, cy - e), P(cx + e, cy + e), P(cx - e, cy + e)], undefined, "#c9c2b2", 2);
+    hexPath(ctx, x, y, PAD_SCALE);
+    ctx.strokeStyle = "#c9c2b2";
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
   for (let k = 0; k < 7; k++) {
-    const [x, y] = P(cx - 0.35 + ((k * 37) % 70) / 100, cy - 0.35 + ((k * 53) % 70) / 100);
+    const px = x - 14 + ((k * 37) % 28);
+    const py = y - 6 + ((k * 53) % 12);
     ctx.fillStyle = k % 2 ? "rgba(0,0,0,.18)" : "rgba(255,255,255,.16)";
-    ctx.fillRect(x - 1, y, 3, 1.5);
+    ctx.fillRect(px - 1, py, 3, 1.5);
   }
 }
 
 function fence(ctx: CanvasRenderingContext2D, cx: number, cy: number, gold: boolean) {
-  const e = 0.47;
+  const [x, y] = P(cx, cy);
+  const c = hexCorners(x, y, PAD_SCALE);
   const wood = gold ? "#e6b93a" : "#8b6238";
-  const edges: [number, number, number, number][] = [
-    [cx - e, cy + e, cx + e, cy + e],
-    [cx + e, cy + e, cx + e, cy - e],
-  ];
-  for (const [x1, y1, x2, y2] of edges) {
-    const n = 5;
+  // the three front edges of the hexagon: right, lower-right, lower-left, left
+  const line = [c[1], c[2], c[3], c[4]];
+  for (let i = 0; i < line.length - 1; i++) {
+    const [x1, y1] = line[i];
+    const [x2, y2] = line[i + 1];
     ctx.strokeStyle = shade(wood, -0.2);
     ctx.lineWidth = 1.6;
     for (const z of [5, 9]) {
-      const a = P(x1, y1, z);
-      const b = P(x2, y2, z);
       ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
+      ctx.moveTo(x1, y1 - z);
+      ctx.lineTo(x2, y2 - z);
       ctx.stroke();
     }
-    for (let k = 0; k <= n; k++) {
-      const gx = x1 + ((x2 - x1) * k) / n;
-      const gy = y1 + ((y2 - y1) * k) / n;
-      const a = P(gx, gy, 0);
-      const b = P(gx, gy, 12);
+    const n = 3;
+    for (let k = 0; k < n; k++) {
+      const px = x1 + ((x2 - x1) * k) / n;
+      const py = y1 + ((y2 - y1) * k) / n;
       ctx.strokeStyle = wood;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
+      ctx.moveTo(px, py);
+      ctx.lineTo(px, py - 12);
       ctx.stroke();
     }
   }
+  const [lx, ly] = line[line.length - 1];
+  ctx.strokeStyle = wood;
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(lx, ly);
+  ctx.lineTo(lx, ly - 12);
+  ctx.stroke();
 }
 
 function lamp(ctx: CanvasRenderingContext2D, fx: FX, gx: number, gy: number, on: boolean) {

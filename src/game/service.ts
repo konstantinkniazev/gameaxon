@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { and, eq, isNotNull, lte, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
 import { mines, users } from "@/db/schema";
 import type { Database } from "@/db";
 import {
@@ -11,7 +11,7 @@ import {
   upgradeCost,
   type MineKindId,
 } from "./rules";
-import { isBuildable } from "./world";
+import { buildableCells, cellKey, inMap, isBuildable } from "./world";
 
 export class GameError extends Error {
   constructor(
@@ -51,11 +51,38 @@ function pgCode(error: unknown): string | undefined {
 }
 
 /**
+ * Mines built on the old square map were shifted out of range by migration
+ * 0002 (gx/gy + LEGACY_OFFSET). The first time their owner plays, each one is
+ * moved onto a free cell of the honeycomb island, nearest to the town first,
+ * oldest mine first, keeping its level, run and history.
+ */
+const LEGACY_OFFSET = 1000;
+
+async function relocateLegacy(tx: Tx, userId: string): Promise<void> {
+  const old = await tx
+    .select({ id: mines.id })
+    .from(mines)
+    .where(and(eq(mines.userId, userId), gte(mines.gx, LEGACY_OFFSET)))
+    .orderBy(mines.createdAt)
+    .for("update");
+  if (old.length === 0) return;
+  const current = await tx.select({ gx: mines.gx, gy: mines.gy }).from(mines).where(and(eq(mines.userId, userId), lt(mines.gx, LEGACY_OFFSET)));
+  const taken = new Set(current.map((m) => cellKey(m.gx, m.gy)));
+  const free = buildableCells().filter(([x, y]) => !taken.has(cellKey(x, y)));
+  for (const m of old) {
+    const cell = free.shift();
+    if (!cell) break; // island full: the rest wait until a cell frees up
+    await tx.update(mines).set({ gx: cell[0], gy: cell[1] }).where(eq(mines.id, m.id));
+  }
+}
+
+/**
  * Pays out every run that has ended. A row lock makes this safe against two
  * requests settling the same run at once: the second one waits, then finds
  * the run already cleared and skips it.
  */
 async function settleDue(tx: Tx, userId: string, now: Date): Promise<void> {
+  await relocateLegacy(tx, userId);
   const due = await tx
     .select()
     .from(mines)
@@ -94,7 +121,7 @@ async function readState(tx: Tx, userId: string, now: Date): Promise<GameState> 
     nickname: user.nickname,
     crystals: user.crystals,
     mines: rows.flatMap((m): MineDTO[] => {
-      if (!isMineKind(m.kind)) return [];
+      if (!isMineKind(m.kind) || !inMap(m.gx, m.gy)) return [];
       const hasRun = m.runAmount != null && m.runStart && m.runEnd && m.runSeed != null && m.runLevel != null;
       return [
         {

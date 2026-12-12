@@ -1,4 +1,4 @@
-import { clamp, isoX, isoY } from "./iso";
+import { SPRITE_SCALE, cellX, cellY, clamp } from "./iso";
 import { type RoadNet, keyX, keyY, pathTo, tileKey } from "./terrain";
 import type { FX } from "./fx";
 
@@ -241,7 +241,7 @@ export class Folk {
     private net: RoadNet,
     private root: { gx: number; gy: number },
   ) {
-    for (const [k, d] of net.depth) if (d >= 2 && d <= 9) this.wander.push(k);
+    for (const [k, d] of net.depth) if (d >= 1 && d <= 7) this.wander.push(k);
   }
 
   setMines(mines: MineSpot[]) {
@@ -259,8 +259,8 @@ export class Folk {
     const r = this.r;
     return {
       id: this.nextId++,
-      x: this.root.gx + 0.5,
-      y: this.root.gy + 0.5,
+      x: this.root.gx,
+      y: this.root.gy,
       path: [],
       pi: 0,
       mode: "rest",
@@ -333,16 +333,18 @@ export class Folk {
         p.timer = 1 + r() * 3;
         continue;
       }
-      const tx = keyX(target) + 0.5 + p.ox;
-      const ty = keyY(target) + 0.5 + p.oy;
+      const tx = keyX(target) + p.ox;
+      const ty = keyY(target) + p.oy;
       const dx = tx - p.x;
       const dy = ty - p.y;
-      const dist = Math.hypot(dx, dy);
-      const step = p.speed * dt;
+      const px = cellX(tx, ty) - cellX(p.x, p.y);
+      const py = cellY(tx, ty) - cellY(p.x, p.y);
+      const dist = Math.hypot(px, py);
+      // a calm walking pace of roughly 45-70 px/s
+      const step = p.speed * 52 * dt;
       p.phase += dt * p.speed * 7.5;
       // screen-space heading decides which way the figure faces
-      const sx = dx - dy;
-      if (Math.abs(sx) > 0.001) p.dir = sx > 0 ? 1 : -1;
+      if (Math.abs(px) > 0.01) p.dir = px > 0 ? 1 : -1;
       if (dist <= step) {
         p.x = tx;
         p.y = ty;
@@ -359,21 +361,28 @@ export class Folk {
           }
         }
       } else {
-        p.x += (dx / dist) * step;
-        p.y += (dy / dist) * step;
+        p.x += dx * (step / dist);
+        p.y += dy * (step / dist);
       }
     }
   }
 
   draw(ctx: CanvasRenderingContext2D, fx: FX, p: Person) {
     const walking = p.mode === "out" || p.mode === "back";
-    drawPerson(ctx, isoX(p.x, p.y), isoY(p.x, p.y), {
+    const x = cellX(p.x, p.y);
+    const y = cellY(p.x, p.y);
+    const k = 0.85 + SPRITE_SCALE * 0.25;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(k, k);
+    drawPerson(ctx, 0, 0, {
       look: p.look,
       dir: p.dir,
       walk: walking ? p.phase : null,
       carry: p.carry,
       t: fx.t,
     });
+    ctx.restore();
   }
 }
 
