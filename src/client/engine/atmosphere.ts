@@ -18,10 +18,10 @@ export function skyAt(t: number, cycle: boolean): Sky {
   const h = Math.sin(phase * Math.PI * 2);
   const night = clamp((0.08 - h) / 0.42, 0, 1);
   const dusk = clamp(1 - Math.abs(h) / 0.3, 0, 1) * (1 - night * 0.6);
-  const dayTop: [number, number, number] = [96, 182, 240];
-  const dayHor: [number, number, number] = [220, 240, 252];
-  const duskTop: [number, number, number] = [96, 108, 178];
-  const duskHor: [number, number, number] = [255, 178, 122];
+  const dayTop: [number, number, number] = [46, 150, 255];
+  const dayHor: [number, number, number] = [176, 228, 255];
+  const duskTop: [number, number, number] = [112, 84, 200];
+  const duskHor: [number, number, number] = [255, 150, 90];
   const nightTop: [number, number, number] = [9, 16, 42];
   const nightHor: [number, number, number] = [34, 48, 92];
   let top = mix(dayTop, duskTop, dusk);
@@ -38,7 +38,7 @@ export function drawTint(ctx: CanvasRenderingContext2D, w: number, h: number, sk
     ctx.fillRect(0, 0, w, h);
   }
   if (sky.dusk > 0.02) {
-    ctx.fillStyle = `rgba(255,130,50,${sky.dusk * 0.16})`;
+    ctx.fillStyle = `rgba(255,110,40,${sky.dusk * 0.24})`;
     ctx.fillRect(0, 0, w, h);
   }
 }
@@ -406,4 +406,63 @@ export function drawMist(ctx: CanvasRenderingContext2D, t: number, quality: 0 | 
     ctx.fill();
     ctx.restore();
   }
+}
+
+
+/**
+ * Final screen-space punch: warm sun bloom, slow god rays, a cyan under-glow and a vignette.
+ * Everything is additive or a soft gradient, so it costs a handful of fills per frame.
+ */
+export function drawPostFX(ctx: CanvasRenderingContext2D, w: number, h: number, sky: Sky, t: number, quality: 0 | 1) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const dpr = ctx.canvas.width / w;
+  ctx.scale(dpr, dpr);
+  const day = 1 - sky.night;
+
+  if (quality === 1 && day > 0.05) {
+    // god rays fanning out from the upper left
+    ctx.globalCompositeOperation = "lighter";
+    const ox = w * 0.1;
+    const oy = -h * 0.08;
+    for (let i = 0; i < 6; i++) {
+      const a = 0.62 + i * 0.13 + Math.sin(t * 0.08 + i * 1.7) * 0.025;
+      const len = Math.hypot(w, h) * 1.2;
+      const spread = 0.035 + (i % 3) * 0.012;
+      const al = (0.05 + 0.03 * Math.sin(t * 0.25 + i * 2.1)) * day;
+      const g = ctx.createLinearGradient(ox, oy, ox + Math.cos(a) * len, oy + Math.sin(a) * len);
+      g.addColorStop(0, `rgba(255,240,190,${al * 1.6})`);
+      g.addColorStop(1, "rgba(255,240,190,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + Math.cos(a - spread) * len, oy + Math.sin(a - spread) * len);
+      ctx.lineTo(ox + Math.cos(a + spread) * len, oy + Math.sin(a + spread) * len);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // warm bloom in the corner
+    const bl = ctx.createRadialGradient(ox, oy, 0, ox, oy, w * 0.7);
+    bl.addColorStop(0, `rgba(255,214,120,${0.26 * day})`);
+    bl.addColorStop(1, "rgba(255,214,120,0)");
+    ctx.fillStyle = bl;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // cyan crystal haze rising from below
+  ctx.globalCompositeOperation = "lighter";
+  const hz = ctx.createLinearGradient(0, h, 0, h * 0.55);
+  hz.addColorStop(0, `rgba(60,200,255,${0.12 + 0.1 * sky.night})`);
+  hz.addColorStop(1, "rgba(60,200,255,0)");
+  ctx.fillStyle = hz;
+  ctx.fillRect(0, h * 0.55, w, h * 0.45);
+
+  // vignette
+  ctx.globalCompositeOperation = "source-over";
+  const vg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.62);
+  vg.addColorStop(0, "rgba(6,12,40,0)");
+  vg.addColorStop(1, `rgba(24,40,150,${0.3 + 0.3 * sky.night})`);
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
 }

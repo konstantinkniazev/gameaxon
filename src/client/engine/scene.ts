@@ -1,6 +1,6 @@
 import { accruedYield, type MineKindId } from "@/game/rules";
 import { CENTER, TOWN, allCells, decorationAt, hasTree, isBuildable } from "@/game/world";
-import { Birds, Butterflies, CloudSea, drawCloudShadows, drawFireflies, drawMist, drawTint, drawWater, skyAt, drawSkyBehind, type Sky } from "./atmosphere";
+import { Birds, Butterflies, CloudSea, drawCloudShadows, drawFireflies, drawMist, drawTint, drawWater, skyAt, drawPostFX, drawSkyBehind, type Sky } from "./atmosphere";
 import type { FX, Light } from "./fx";
 import { Folk, type MineSpot } from "./folk";
 import { GemFlight } from "./gems";
@@ -39,6 +39,7 @@ export class Scene {
   private butterflies = new Butterflies();
   private sea = new CloudSea();
   private gemsFlying = new GemFlight();
+  private beams: { x: number; y: number; seed: number }[] = [];
   /** Screen position (CSS px, canvas-relative) that diamonds fly to – the balance chip. */
   private balanceAnchor: (() => { x: number; y: number } | null) | null = null;
   private particles = new Particles();
@@ -467,6 +468,7 @@ export class Scene {
     const sky: Sky = skyAt(this.t, this.opts.dayNight);
     const now = this.now();
     this.lights.length = 0;
+    this.beams.length = 0;
 
     const fx: FX = {
       t: this.t,
@@ -549,8 +551,10 @@ export class Scene {
       const v: MineVisual = { ...m, working };
       items.push({ depth: y + 1 + x * 0.0001, fn: () => placeSprite(ctx, fx, m.gx, m.gy, (f) => drawMine(ctx, f, v)) });
       if (working && this.quality === 1) {
-        // a small diamond keeps popping out of a working mine, so earning is visible
-        fx.every(`earn:${m.id}`, 1.9, () => {
+        this.beams.push({ x, y: y - mineHeight(m.kind, m.tier) * SPRITE_SCALE * 0.5, seed: m.seed });
+        fx.light(x, y - 30, 110, [90, 225, 255], 0.75);
+        // a diamond keeps popping out of a working mine, so earning is visible
+        fx.every(`earn:${m.id}`, 0.9, () => {
           fx.particles.add({
             kind: "coin",
             x: x + (Math.random() - 0.5) * 26,
@@ -559,7 +563,7 @@ export class Scene {
             vy: -22 - Math.random() * 10,
             life: 0,
             max: 1.7,
-            size: 4.5,
+            size: 7,
             color: "#8cefff",
           });
         });
@@ -585,6 +589,7 @@ export class Scene {
     }
     items.sort((a, b) => a.depth - b.depth);
     for (const it of items) it.fn();
+    if (this.quality === 1) fx.light(cellX(TOWN.gx, TOWN.gy), cellY(TOWN.gx, TOWN.gy) - 40, 190, [255, 214, 130], 0.4);
 
     // mist along the rim of the island: its edge dissolves into the clouds instead of ending abruptly
     drawMist(ctx, this.t, this.quality);
@@ -602,15 +607,31 @@ export class Scene {
 
     ctx.setTransform(s, 0, 0, s, (this.cxp() - this.cam.x * this.cam.zoom) * this.dpr, (this.cyp() - this.cam.y * this.cam.zoom) * this.dpr);
     ctx.globalCompositeOperation = "lighter";
-    const glowK = 0.12 + 0.88 * sky.night;
+    const glowK = 0.35 + 0.65 * sky.night;
     for (const l of this.lights) {
       if (!visible(l.x, l.y, 100)) continue;
       const g = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, l.r);
-      g.addColorStop(0, `rgba(${l.color[0]},${l.color[1]},${l.color[2]},${l.a * glowK * 0.55})`);
+      g.addColorStop(0, `rgba(${l.color[0]},${l.color[1]},${l.color[2]},${l.a * glowK * 0.7})`);
       g.addColorStop(1, `rgba(${l.color[0]},${l.color[1]},${l.color[2]},0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const b of this.beams) {
+      if (!visible(b.x, b.y, 320)) continue;
+      const pulse = 0.75 + 0.25 * Math.sin(this.t * 3 + b.seed);
+      const bg = ctx.createLinearGradient(0, b.y, 0, b.y - 300);
+      bg.addColorStop(0, `rgba(120,235,255,${0.36 * pulse})`);
+      bg.addColorStop(0.5, `rgba(120,235,255,${0.16 * pulse})`);
+      bg.addColorStop(1, "rgba(120,235,255,0)");
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.moveTo(b.x - 15, b.y);
+      ctx.lineTo(b.x + 15, b.y);
+      ctx.lineTo(b.x + 6, b.y - 300);
+      ctx.lineTo(b.x - 6, b.y - 300);
+      ctx.closePath();
       ctx.fill();
     }
     ctx.globalCompositeOperation = "source-over";
@@ -620,6 +641,7 @@ export class Scene {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     drawSkyBehind(ctx, this.w, this.h, sky, this.t, this.cam.x, this.quality);
     this.birds.draw(ctx, this.t, sky.night);
+    drawPostFX(ctx, this.w, this.h, sky, this.t, this.quality);
 
     // diamonds flying to the balance chip: drawn last, in screen space, never tinted by the night
     if (this.gemsFlying.active) {

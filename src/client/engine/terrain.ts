@@ -10,7 +10,7 @@ export { ROOT, decorationAt };
 
 function grassColor(gx: number, gy: number): string {
   const v = hash2(gx, gy, 3);
-  const base = [98 + v * 16, 170 + v * 20, 76 + v * 12];
+  const base = [88 + v * 18, 176 + v * 22, 66 + v * 14];
   // gentle large-scale colour drift so the meadow doesn't look tiled
   const drift = Math.sin(gx * 0.9) * Math.cos(gy * 0.8) * 8;
   return `rgb(${(base[0] + drift) | 0},${(base[1] + drift) | 0},${(base[2] + drift * 0.5) | 0})`;
