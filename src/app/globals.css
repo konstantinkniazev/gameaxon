@@ -275,3 +275,6 @@ input[type="range"] { flex: 1; min-width: 0; accent-color: var(--cyan); height: 
 .view-back:active:not(:disabled) { transform: translateX(-50%) translateY(3px); }
 .view-peek { position: absolute; top: calc(12px + env(safe-area-inset-top)); right: 12px; z-index: 5; padding: 10px 16px; border-radius: 16px; animation: fade 0.5s ease-out 2.2s both; }
 @media (max-width: 900px) { .view-peek { left: 12px; right: 12px; text-align: center; } .menu-card { top: calc(64px + env(safe-area-inset-top)); transform: translateX(-50%); max-height: calc(100vh - 76px); animation: riseM 0.9s ease-out 1.8s both; } .menu-card.away { transform: translateX(-50%) translateY(20px); } @keyframes riseM { from { opacity: 0; transform: translateX(-50%) translateY(16px); } } }
+.balance b { white-space: nowrap; }
+.balance { flex: none; }
+@media (max-width: 720px) { .balance b { font-size: 22px; } .chip { padding: 6px 10px; gap: 8px; } .player { flex: 1 1 0; } .who span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } }

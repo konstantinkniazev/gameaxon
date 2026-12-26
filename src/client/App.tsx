@@ -33,11 +33,46 @@ function writePref(key: string, value: boolean) {
 
 export function App({ loggedIn }: { loggedIn: boolean }) {
   const [authed, setAuthed] = useState(loggedIn);
-  if (!authed) return <MenuScreen onAuthed={() => setAuthed(true)} />;
-  return <Game onLogout={() => setAuthed(false)} />;
+  // no sign-in screen on entry: a guest account is created, unless the player asked to sign in (after logging out)
+  const [wantsLogin, setWantsLogin] = useState(false);
+  const [guestError, setGuestError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (authed || wantsLogin) return;
+    let live = true;
+    api
+      .guest()
+      .then(() => live && setAuthed(true))
+      .catch((e) => live && setGuestError(e instanceof Error ? e.message : "Не удалось начать игру."));
+    return () => {
+      live = false;
+    };
+  }, [authed, wantsLogin, attempt]);
+  if (!authed && wantsLogin) return <MenuScreen onAuthed={() => setAuthed(true)} />;
+  if (!authed)
+    return (
+      <div className="boot">
+        <div className="glass boot-card">
+          {guestError ? (
+            <>
+              <p>{guestError}</p>
+              <button className="btn primary" onClick={() => { setGuestError(null); setAttempt((n) => n + 1); }}>
+                Повторить
+              </button>
+              <button className="link" onClick={() => setWantsLogin(true)}>
+                Войти в аккаунт
+              </button>
+            </>
+          ) : (
+            <div className="boot-gem" />
+          )}
+        </div>
+      </div>
+    );
+  return <Game onLogout={() => { setWantsLogin(true); setAuthed(false); }} onExpired={() => setAuthed(false)} />;
 }
 
-function Game({ onLogout }: { onLogout: () => void }) {
+function Game({ onLogout, onExpired }: { onLogout: () => void; onExpired: () => void }) {
   const [game, setGame] = useState<GameState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>({ t: "none" });
@@ -119,12 +154,12 @@ function Game({ onLogout }: { onLogout: () => void }) {
       applyState(await api.state());
       setLoadError(null);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) onLogout();
+      if (err instanceof ApiError && err.status === 401) onExpired();
       else if (!gameRef.current) setLoadError(err instanceof Error ? err.message : "Ошибка загрузки.");
     } finally {
       inflight.current = false;
     }
-  }, [applyState, onLogout]);
+  }, [applyState, onExpired]);
 
   useEffect(() => {
     void refresh();
@@ -264,7 +299,7 @@ function Game({ onLogout }: { onLogout: () => void }) {
       applyState(next);
       after?.(next);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) onLogout();
+      if (err instanceof ApiError && err.status === 401) onExpired();
       else toast(err instanceof Error ? err.message : "Не удалось выполнить действие.", "bad");
       void refresh();
     } finally {
@@ -406,6 +441,7 @@ function Game({ onLogout }: { onLogout: () => void }) {
             setInfoOpen(true);
           }}
           onLogout={async () => {
+            if (game?.nickname.startsWith("Гость ") && !window.confirm("Это гостевой аккаунт: после выхода вернуться в него будет нельзя, а кристаллы и город пропадут. Выйти?")) return;
             try {
               await api.logout();
             } finally {

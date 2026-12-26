@@ -394,7 +394,7 @@ export function PauseMenu({
             <span>Смена дня и ночи</span>
           </label>
           <button className="btn big ghost" onClick={onLogout}>
-            Выйти из аккаунта
+            Выйти / сменить аккаунт
           </button>
         </div>
       </div>

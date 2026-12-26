@@ -31,6 +31,7 @@ export const api = {
   build: (b: { kind: string; gx: number; gy: number; amount: number; minutes: number }) => call<GameState>("/api/game/build", b),
   invest: (b: { mineId: string; amount: number; minutes: number }) => call<GameState>("/api/game/invest", b),
   upgrade: (mineId: string) => call<GameState>("/api/game/upgrade", { mineId }),
+  guest: () => call<{ ok: true }>("/api/auth/guest", {}),
   register: (b: { email: string; nickname: string; password: string }) => call<{ ok: true }>("/api/auth/register", b),
   login: (b: { email: string; password: string }) => call<{ ok: true }>("/api/auth/login", b),
   logout: () => call<{ ok: true }>("/api/auth/logout", {}),
