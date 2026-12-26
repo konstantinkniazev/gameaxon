@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/client/api";
 import type { MineVisual } from "@/client/engine/mines";
 import type { Scene } from "@/client/engine/scene";
@@ -50,12 +50,21 @@ export function MenuScreen({ onAuthed }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [howOpen, setHowOpen] = useState(false);
+  const [viewing, setViewing] = useState(false);
+  const sceneRef = useRef<Scene | null>(null);
   const mines = useMemo(demoMines, []);
+
+  function view(on: boolean) {
+    setViewing(on);
+    const wide = window.innerWidth > 900;
+    sceneRef.current?.focus(on || !wide ? CENTER : CENTER - 2.4, on || !wide ? CENTER : CENTER + 0.6, on ? (wide ? 1.1 : 0.7) : wide ? 0.95 : 0.6, true);
+  }
 
   function onReady(scene: Scene) {
     // Look at the town from the left so it sits to the right of the card on wide screens.
     scene.focus(window.innerWidth > 900 ? CENTER - 2.4 : CENTER, window.innerWidth > 900 ? CENTER + 0.6 : CENTER - 0.6, window.innerWidth > 900 ? 0.95 : 0.6);
     scene.setMines(mines);
+    sceneRef.current = scene;
   }
 
   async function submit(e: React.FormEvent) {
@@ -77,7 +86,7 @@ export function MenuScreen({ onAuthed }: Props) {
     <div className="menu-root">
       <SceneView options={OPTIONS} onReady={onReady} />
       <div className="menu-vignette" />
-      <main className="menu-card glass" aria-labelledby="game-title">
+      <main className={`menu-card glass${viewing ? " away" : ""}`} aria-labelledby="game-title" aria-hidden={viewing}>
         <div className="menu-logo" aria-hidden="true">
           <Gem size={44} />
         </div>
@@ -131,6 +140,9 @@ export function MenuScreen({ onAuthed }: Props) {
           )}
         </form>
 
+        <button type="button" className="btn ghost big" onClick={() => view(true)}>
+          👁 Посмотреть остров
+        </button>
         <button className="link" onClick={() => setHowOpen((v) => !v)} aria-expanded={howOpen}>
           {howOpen ? "Скрыть" : "Как играть?"}
         </button>
@@ -152,6 +164,11 @@ export function MenuScreen({ onAuthed }: Props) {
         )}
         <p className="legal">Кристаллы — внутриигровая валюта. Их нельзя купить, продать или вывести. Игра носит развлекательный характер.</p>
       </main>
+      {viewing && (
+        <button type="button" className="btn primary view-back" onClick={() => view(false)}>
+          ← Вход в игру
+        </button>
+      )}
     </div>
   );
 }
