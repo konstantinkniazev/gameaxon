@@ -140,9 +140,6 @@ export function MenuScreen({ onAuthed }: Props) {
           )}
         </form>
 
-        <button type="button" className="btn ghost big" onClick={() => view(true)}>
-          👁 Посмотреть остров
-        </button>
         <button className="link" onClick={() => setHowOpen((v) => !v)} aria-expanded={howOpen}>
           {howOpen ? "Скрыть" : "Как играть?"}
         </button>
@@ -164,6 +161,11 @@ export function MenuScreen({ onAuthed }: Props) {
         )}
         <p className="legal">Кристаллы — внутриигровая валюта. Их нельзя купить, продать или вывести. Игра носит развлекательный характер.</p>
       </main>
+      {!viewing && (
+        <button type="button" className="btn view-peek glass" onClick={() => view(true)}>
+          👁 Посмотреть остров
+        </button>
+      )}
       {viewing && (
         <button type="button" className="btn primary view-back" onClick={() => view(false)}>
           ← Вход в игру
